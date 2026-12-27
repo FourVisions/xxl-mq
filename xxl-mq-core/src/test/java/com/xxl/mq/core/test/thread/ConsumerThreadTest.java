@@ -78,6 +78,18 @@ public class ConsumerThreadTest {
     }
 
     /**
+     * run one message and wait for its callback
+     */
+    private MessageData runOnce(long id, int executionTimeout, IConsumer consumer) throws Exception {
+        TestBootstrap bootstrap = new TestBootstrap();
+        consumerThread = new ConsumerThread(bootstrap, consumer);
+        consumerThread.accept(pullMessage(id, executionTimeout));
+        MessageData callback = bootstrap.fakeMessageThread.pollCallback();
+        Assertions.assertNotNull(callback, "consumeCallback not invoked within 5s");
+        return callback;
+    }
+
+    /**
      * executionTimeout > 0 and consumer calls consumeFail: status should be 3, log should contain the reason
      */
     @Test
@@ -118,6 +130,119 @@ public class ConsumerThreadTest {
         MessageData callback = bootstrap.fakeMessageThread.pollCallback();
         Assertions.assertNotNull(callback, "consumeCallback not invoked within 5s");
         Assertions.assertEquals(2, callback.getStatus());
+    }
+
+    /**
+     * executionTimeout > 0 and consumer calls consumeSuccess with log: status should be 2, log should be kept
+     */
+    @Test
+    public void timeoutMode_consumeSuccessWithLog_shouldKeepLog() throws Exception {
+        MessageData callback = runOnce(3L, 1, new IConsumer() {
+            @Override
+            public void consume() {
+                XxlMqHelper.consumeSuccess("ok log");
+            }
+        });
+
+        Assertions.assertEquals(2, callback.getStatus());
+        Assertions.assertNotNull(callback.getConsumeLog());
+        Assertions.assertTrue(callback.getConsumeLog().contains("ok log"),
+                "consumeLog should contain 'ok log', actual: " + callback.getConsumeLog());
+    }
+
+    /**
+     * executionTimeout > 0 and consumer throws exception: status should be 3, log should contain error message
+     */
+    @Test
+    public void timeoutMode_consumeThrowException_shouldReportFail() throws Exception {
+        MessageData callback = runOnce(4L, 1, new IConsumer() {
+            @Override
+            public void consume() {
+                throw new RuntimeException("boom");
+            }
+        });
+
+        Assertions.assertEquals(3, callback.getStatus());
+        Assertions.assertNotNull(callback.getConsumeLog());
+        Assertions.assertTrue(callback.getConsumeLog().contains("consume error"),
+                "consumeLog should contain 'consume error', actual: " + callback.getConsumeLog());
+        Assertions.assertTrue(callback.getConsumeLog().contains("boom"),
+                "consumeLog should contain 'boom', actual: " + callback.getConsumeLog());
+    }
+
+    /**
+     * executionTimeout > 0 and consumer runs longer than timeout: status should be 4 (timeout)
+     */
+    @Test
+    public void timeoutMode_consumeExceedTimeout_shouldReportTimeout() throws Exception {
+        MessageData callback = runOnce(5L, 1, new IConsumer() {
+            @Override
+            public void consume() throws Exception {
+                Thread.sleep(3000);
+            }
+        });
+
+        Assertions.assertEquals(4, callback.getStatus());
+        Assertions.assertNotNull(callback.getConsumeLog());
+        Assertions.assertTrue(callback.getConsumeLog().contains("execute timeout"),
+                "consumeLog should contain 'execute timeout', actual: " + callback.getConsumeLog());
+    }
+
+    /**
+     * executionTimeout <= 0 (default topic config is -1): consumer runs in current thread, regression test
+     */
+    @Test
+    public void noTimeoutMode_consumeFail_shouldReportFail() throws Exception {
+        MessageData callback = runOnce(6L, -1, new IConsumer() {
+            @Override
+            public void consume() {
+                XxlMqHelper.consumeFail("direct fail");
+            }
+        });
+
+        Assertions.assertEquals(3, callback.getStatus());
+        Assertions.assertNotNull(callback.getConsumeLog());
+        Assertions.assertTrue(callback.getConsumeLog().contains("direct fail"),
+                "consumeLog should contain 'direct fail', actual: " + callback.getConsumeLog());
+    }
+
+    /**
+     * same ConsumerThread (single scheduled thread reused) consumes consecutive messages:
+     * result and log of each message should not leak into the next one
+     */
+    @Test
+    public void timeoutMode_consecutiveMessages_shouldNotMixContext() throws Exception {
+        TestBootstrap bootstrap = new TestBootstrap();
+        consumerThread = new ConsumerThread(bootstrap, new IConsumer() {
+            @Override
+            public void consume() {
+                if ("data-61".equals(XxlMqHelper.getMessageData())) {
+                    XxlMqHelper.consumeFail("first fail");
+                } else {
+                    XxlMqHelper.consumeSuccess("second ok");
+                }
+            }
+        });
+
+        consumerThread.accept(pullMessage(61L, 1));
+        consumerThread.accept(pullMessage(62L, 1));
+
+        MessageData first = bootstrap.fakeMessageThread.pollCallback();
+        MessageData second = bootstrap.fakeMessageThread.pollCallback();
+        Assertions.assertNotNull(first, "first consumeCallback not invoked within 5s");
+        Assertions.assertNotNull(second, "second consumeCallback not invoked within 5s");
+
+        Assertions.assertEquals(61L, first.getId());
+        Assertions.assertEquals(3, first.getStatus());
+        Assertions.assertTrue(first.getConsumeLog().contains("first fail"),
+                "first consumeLog should contain 'first fail', actual: " + first.getConsumeLog());
+
+        Assertions.assertEquals(62L, second.getId());
+        Assertions.assertEquals(2, second.getStatus());
+        Assertions.assertTrue(second.getConsumeLog().contains("second ok"),
+                "second consumeLog should contain 'second ok', actual: " + second.getConsumeLog());
+        Assertions.assertFalse(second.getConsumeLog().contains("first fail"),
+                "second consumeLog should not contain 'first fail', actual: " + second.getConsumeLog());
     }
 
 }
