@@ -48,7 +48,11 @@ public class ConsumerThreadTest {
         }
 
         MessageData pollCallback() throws InterruptedException {
-            return callbacks.poll(5, TimeUnit.SECONDS);
+            return pollCallback(5, TimeUnit.SECONDS);
+        }
+
+        MessageData pollCallback(long timeout, TimeUnit unit) throws InterruptedException {
+            return callbacks.poll(timeout, unit);
         }
     }
 
@@ -243,6 +247,46 @@ public class ConsumerThreadTest {
                 "second consumeLog should contain 'second ok', actual: " + second.getConsumeLog());
         Assertions.assertFalse(second.getConsumeLog().contains("first fail"),
                 "second consumeLog should not contain 'first fail', actual: " + second.getConsumeLog());
+    }
+
+    /**
+     * executionTimeout > 0 and consumer ignores interrupt, then calls consumeFail after timeout:
+     * only one callback (status 4) should be emitted, late result from child thread should not rewrite it or emit a second callback
+     */
+    @Test
+    public void timeoutMode_lateResultFromChild_shouldNotEmitSecondCallback() throws Exception {
+        TestBootstrap bootstrap = new TestBootstrap();
+        consumerThread = new ConsumerThread(bootstrap, new IConsumer() {
+            @Override
+            public void consume() {
+                // simulate non-interruptible business logic: keep sleeping until 2.5s elapsed, then report fail
+                long deadline = System.currentTimeMillis() + 2500;
+                while (System.currentTimeMillis() < deadline) {
+                    try {
+                        Thread.sleep(Math.max(1, deadline - System.currentTimeMillis()));
+                    } catch (InterruptedException e) {
+                        // ignore interrupt on purpose
+                    }
+                }
+                XxlMqHelper.consumeFail("late fail");
+            }
+        });
+
+        consumerThread.accept(pullMessage(71L, 1));
+
+        // 1) the only callback is the timeout snapshot
+        MessageData callback = bootstrap.fakeMessageThread.pollCallback();
+        Assertions.assertNotNull(callback, "consumeCallback not invoked within 5s");
+        Assertions.assertEquals(71L, callback.getId());
+        Assertions.assertEquals(4, callback.getStatus());
+        Assertions.assertTrue(callback.getConsumeLog().contains("execute timeout"),
+                "consumeLog should contain 'execute timeout', actual: " + callback.getConsumeLog());
+        Assertions.assertFalse(callback.getConsumeLog().contains("late fail"),
+                "consumeLog should not contain 'late fail', actual: " + callback.getConsumeLog());
+
+        // 2) wait for the late child thread to finish (it reports fail at ~2.5s), no second callback should be emitted
+        MessageData secondCallback = bootstrap.fakeMessageThread.pollCallback(2300, TimeUnit.MILLISECONDS);
+        Assertions.assertNull(secondCallback, "no second consumeCallback expected, actual: " + secondCallback);
     }
 
 }
