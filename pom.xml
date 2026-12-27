@@ -32,7 +32,6 @@
 		<central-publishing-maven-plugin.version>0.10.0</central-publishing-maven-plugin.version>
 		<!-- base -->
 		<slf4j-api.version>2.0.18</slf4j-api.version>
-		<junit-jupiter.version>6.1.0</junit-jupiter.version>
 
 		<!-- spring -->
 		<spring-boot.version>4.0.6</spring-boot.version>
@@ -73,12 +72,7 @@
 				<artifactId>slf4j-reload4j</artifactId>
 				<version>${slf4j-api.version}</version>
 			</dependency>
-			<!-- junit -->
-			<dependency>
-				<groupId>org.junit.jupiter</groupId>
-				<artifactId>junit-jupiter-engine</artifactId>
-				<version>${junit-jupiter.version}</version>
-			</dependency>
+			<!-- junit：统一由 spring-boot-dependencies BOM 管理，避免与 BOM 版本错位 -->
 
 			<!-- xxl-sso -->
 			<dependency>
