@@ -114,3 +114,51 @@ This product is open source and free, and will continue to provide free communit
 No matter how much the amount is enough to express your thought, thank you very much ：）     [To donate](https://www.xuxueli.com/page/donate.html )
 
 无论金额多少都足够表达您这份心意，非常感谢 ：）      [前往捐赠](https://www.xuxueli.com/page/donate.html )
+
+
+## 我的增强说明
+
+> 本仓库 Fork 自 [xuxueli/xxl-mq](https://github.com/xuxueli/xxl-mq)。以下为个人在 `feature/my-wheel-enhancement` 分支上完成的增强，原 README、LICENSE 及原作者信息保持不变。完整过程与验证记录见 [docs/enhancement-log.md](docs/enhancement-log.md)。
+
+### 增强背景
+
+阅读 `xxl-mq-core` 消费链路时发现一个边界缺陷：当 Topic 配置了 `execution_timeout > 0` 时，`ConsumerThread.accept()` 会把消费者方法放到子线程执行（`FutureTask` + `futureTask.get(timeout)`），但子线程内又执行了一次 `XxlMqContext.setContext(new XxlMqContext(...))`。`XxlMqContext` 基于 `InheritableThreadLocal`，子线程重新 `set` 后与父线程指向不同对象，导致：
+
+- 业务显式调用 `XxlMqHelper.consumeFail(String)` 时，失败状态只写在子线程的上下文里，外层 `finally` 读到的仍是默认值 `2`（消费成功）——失败被吞掉，失败重试不会触发；
+- 业务写入的 `consumeLog` 丢失；
+- `execution_timeout <= 0`（Topic 默认为 `-1`）时消费者在调度线程内直接执行，不触发该问题，因此示例中没有暴露。
+
+另外，项目默认 `<maven.test.skip>true</maven.test.skip>`，且根 POM 单独将 `junit-jupiter-engine` 覆盖为 `6.1.0`，与 Spring Boot 4.0.6 BOM 管理的 JUnit `6.0.3` 不一致，导致开启测试时 JUnit 启动即报版本冲突、测试无法执行。
+
+### 改动点
+
+1. `pom.xml`：移除对 `junit-jupiter-engine` 的单独版本覆盖及 `junit-jupiter.version` 属性，JUnit 各组件统一由 Spring Boot BOM 管理（`6.0.3`）。
+2. `xxl-mq-core/src/main/java/com/xxl/mq/core/thread/ConsumerThread.java`：`accept()` 中只创建一个 `XxlMqContext`，`FutureTask` 子线程复用同一个对象引用，使子线程内设置的消费状态与日志可被外层 `finally` 读取并回调。
+3. 新增 `xxl-mq-core/src/test/java/com/xxl/mq/core/test/thread/ConsumerThreadTest.java`：8 个纯内存单元测试（不依赖 MySQL / Broker / 网络）。
+
+### 设计取舍
+
+- **显式传同一个 context 对象，而不是删掉子线程的 `setContext` 靠 `InheritableThreadLocal` 自动继承**：继承依赖子线程由当前线程 `new` 出来的时机；显式传递意图明确，也不怕后续改成线程池执行。
+- **保持超时实现不变**（`FutureTask.get(timeout)` + `interrupt()`）：不引入新依赖或线程池框架，改动最小。
+- **保留 `<maven.test.skip>true</maven.test.skip>`**：避免 `mvn package` 执行依赖真实 Broker（8080 端口，且 `XxlMqBootstrapTest` 会 `sleep 10 分钟`）的集成测试；执行单元测试时显式使用 `-Dmaven.test.skip=false -Dtest=...`。
+- **JUnit 对齐到 BOM（6.0.3）而非全量升级到 6.1.0**：改动面最小，后续升级 `spring-boot.version` 时 JUnit 全家桶自动保持一致。
+- **不改动 `xxl-mq-admin` 及其他模块**：本次修复范围控制在 3 个文件，包含重试、路由、归档等逻辑保持不变。
+
+### 边界与限制
+
+- 一次消费任务只回调一次；超时后仍在运行的子线程（业务忽略中断时）会继续改写内存中的 `context` 对象，但不会改写已上报的回调结果，也不会触发第二次回调。
+- 超时瞬间与业务恰好同时写 `context` 的毫秒级竞态仍存在（先到先得），未将 `context` 字段改为 `volatile` / 原子类型。
+- 投递语义仍为 at-least-once：超时后重试、卡死回收都可能造成重复消费，生产环境需要消费端按消息 ID 做幂等，并让业务代码响应线程中断。
+- 单元测试只覆盖 `ConsumerThread` 本身，不覆盖真实 HTTP 回调（`MessageThread`）、分区路由、数据库锁与重试链路；未做 MySQL 端到端演示。
+
+### 验证方式
+
+```bash
+# 运行本次新增的单元测试（8 个用例）
+mvn -pl xxl-mq-core -Dmaven.test.skip=false -Dtest=ConsumerThreadTest test
+
+# 验证全仓库可打包
+mvn -DskipTests package
+```
+
+实测结果：`ConsumerThreadTest` 8 个用例全部通过（`Tests run: 8, Failures: 0, Errors: 0, Skipped: 0`）；全量打包 6 个模块 `BUILD SUCCESS`。详细步骤与每步验证记录见 [docs/enhancement-log.md](docs/enhancement-log.md)。
