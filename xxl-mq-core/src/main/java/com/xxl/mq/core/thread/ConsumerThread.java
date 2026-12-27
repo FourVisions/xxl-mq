@@ -85,7 +85,8 @@ public class ConsumerThread {
                         }
 
                         // set context
-                        XxlMqContext.setContext(new XxlMqContext(message.getId(), message.getData()));
+                        final XxlMqContext context = new XxlMqContext(message.getId(), message.getData());
+                        XxlMqContext.setContext(context);
 
                         // consume
                         try {
@@ -96,8 +97,8 @@ public class ConsumerThread {
                                 try {
                                     FutureTask<Boolean> futureTask = new FutureTask<>(() -> {
 
-                                        // reset context
-                                        XxlMqContext.setContext(new XxlMqContext(message.getId(), message.getData()));
+                                        // reuse the same context instance, so consume result (status / consumeLog) set in child thread can be read by outer thread
+                                        XxlMqContext.setContext(context);
 
                                         consumer.consume();
                                         return true;
